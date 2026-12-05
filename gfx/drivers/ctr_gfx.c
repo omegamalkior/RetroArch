@@ -2567,9 +2567,13 @@ void gat_run_begin(void)
          fprintf(gat_log, "variant %s\n", GPSP_TEST_VARIANT);
          {
             extern int dynarec_enable;
+#ifdef GPSP_HW_TIMING
             extern u32 __ctr_svchax;
             fprintf(gat_log, "dynarec %d svchax %u\n",
                   dynarec_enable, (unsigned)__ctr_svchax);
+#else
+            fprintf(gat_log, "dynarec %d\n", dynarec_enable);
+#endif
          }
          fflush(gat_log);
       }
