@@ -6973,6 +6973,63 @@ static void core_input_state_poll_maybe(void)
  * Initializes libretro callbacks, and binds the libretro callbacks
  * to default callback functions.
  **/
+#ifdef GPSP_AZAHAR_TEST
+extern void gat_cb_begin(void);
+extern void gat_cb_end(void);
+
+static void gat_video_frame(const void *data, unsigned width,
+      unsigned height, size_t pitch)
+{
+   gat_cb_begin();
+   video_driver_frame(data, width, height, pitch);
+   gat_cb_end();
+}
+
+static size_t gat_sample_batch(const int16_t *data, size_t frames)
+{
+   size_t ret;
+   gat_cb_begin();
+   ret = audio_driver_sample_batch(data, frames);
+   gat_cb_end();
+   return ret;
+}
+
+static void gat_sample(int16_t left, int16_t right)
+{
+   gat_cb_begin();
+   audio_driver_sample(left, right);
+   gat_cb_end();
+}
+#if defined(GPSP_HW_TIMING) || defined(GPSP_SCRIPTED_INPUT)
+extern unsigned gat_frame_number(void);
+
+/* Scripted input, same as tools/armtest/harness in the gpSP fork */
+static int16_t gat_input_state(unsigned port, unsigned device,
+      unsigned idx, unsigned id)
+{
+   unsigned f = gat_frame_number();
+   int16_t m  = 0;
+   if (port || device != RETRO_DEVICE_JOYPAD)
+      return core_input_state_cb(port, device, idx, id);
+   if ((f % 90) < 4 && f > 60)
+      m |= 1 << RETRO_DEVICE_ID_JOYPAD_START;
+   if ((f % 45) < 3 && f > 120)
+      m |= 1 << RETRO_DEVICE_ID_JOYPAD_A;
+   if ((f % 600) > 300)
+      m |= 1 << RETRO_DEVICE_ID_JOYPAD_RIGHT;
+   if ((f % 70) < 10 && f > 400)
+      m |= 1 << RETRO_DEVICE_ID_JOYPAD_B;
+   if (id == RETRO_DEVICE_ID_JOYPAD_MASK)
+      return m;
+   return (m >> id) & 1;
+}
+#define core_input_state_cb       gat_input_state
+#endif
+#define video_driver_frame        gat_video_frame
+#define audio_driver_sample_batch gat_sample_batch
+#define audio_driver_sample       gat_sample
+#endif
+
 static void core_init_libretro_cbs(runloop_state_t *runloop_st,
       struct retro_callbacks *cbs)
 {
@@ -11349,6 +11406,14 @@ bool core_set_default_callbacks(void *data)
 
    return true;
 }
+#ifdef GPSP_AZAHAR_TEST
+#if defined(GPSP_HW_TIMING) || defined(GPSP_SCRIPTED_INPUT)
+#undef core_input_state_cb
+#endif
+#undef video_driver_frame
+#undef audio_driver_sample_batch
+#undef audio_driver_sample
+#endif
 
 #ifdef HAVE_NETWORKING
 /**
@@ -11852,7 +11917,19 @@ bool core_run(void)
        * frame, the video thread's between frames. */
       video_thread_core_context_take();
 #endif
+#ifdef GPSP_AZAHAR_TEST
+      {
+         extern void gat_run_begin(void);
+         gat_run_begin();
+      }
+#endif
       current_core->retro_run();
+#ifdef GPSP_AZAHAR_TEST
+      {
+         extern void gat_run_end(void);
+         gat_run_end();
+      }
+#endif
 #ifdef HAVE_THREADS
       video_thread_core_context_release();
 #endif

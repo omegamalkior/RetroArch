@@ -2509,6 +2509,135 @@ static void ctr_ui_layers(ctr_video_t *ctr, video_frame_info_t *video_info,
    }
 }
 
+#ifdef GPSP_AZAHAR_TEST
+#include <sys/stat.h>
+/* Test-only instrumentation (Azahar gpSP comparison). Times retro_run in
+ * emulated ARM11 ticks and dumps some frames to the SD card. */
+#ifndef GPSP_TEST_VARIANT
+#define GPSP_TEST_VARIANT "unknown"
+#endif
+#define GAT_DIR "sdmc:/retroarch/e2e/out_" GPSP_TEST_VARIANT
+#ifndef GAT_LAST_FRAME
+#define GAT_LAST_FRAME 2400
+#endif
+static FILE *gat_log         = NULL;
+static u64 gat_t0            = 0;
+static u64 gat_win_run       = 0;
+static u64 gat_total_run     = 0;
+static u64 gat_win_start     = 0;
+static u64 gat_measure_run   = 0;
+static unsigned gat_frames   = 0;
+static bool gat_done         = false;
+static bool gat_in_run       = false;
+
+unsigned gat_frame_number(void) { return gat_frames; }
+static unsigned gat_cb_depth = 0;
+static u64 gat_cb_t0         = 0;
+static u64 gat_win_cb        = 0;
+static u64 gat_total_cb      = 0;
+static u64 gat_measure_cb    = 0;
+
+void gat_cb_begin(void)
+{
+   if (gat_in_run && gat_cb_depth++ == 0)
+      gat_cb_t0 = svcGetSystemTick();
+}
+
+void gat_cb_end(void)
+{
+   u64 d;
+   if (!gat_in_run || !gat_cb_depth || --gat_cb_depth)
+      return;
+   d             = svcGetSystemTick() - gat_cb_t0;
+   gat_win_cb   += d;
+   gat_total_cb += d;
+   if (gat_frames >= 600)
+      gat_measure_cb += d;
+}
+
+void gat_run_begin(void)
+{
+   if (!gat_log && !gat_done)
+   {
+      mkdir("sdmc:/retroarch/e2e", 0777);
+      mkdir(GAT_DIR, 0777);
+      gat_log = fopen(GAT_DIR "/log.txt", "w");
+      if (gat_log)
+      {
+         fprintf(gat_log, "variant %s\n", GPSP_TEST_VARIANT);
+         {
+            extern int dynarec_enable;
+            extern u32 __ctr_svchax;
+            fprintf(gat_log, "dynarec %d svchax %u\n",
+                  dynarec_enable, (unsigned)__ctr_svchax);
+         }
+         fflush(gat_log);
+      }
+      gat_win_start = svcGetSystemTick();
+   }
+   gat_cb_depth = 0;
+   gat_in_run   = true;
+   gat_t0       = svcGetSystemTick();
+}
+
+void gat_run_end(void)
+{
+   u64 d = svcGetSystemTick() - gat_t0;
+   gat_in_run = false;
+   if (gat_done || !gat_log)
+      return;
+   gat_frames++;
+   gat_win_run   += d;
+   gat_total_run += d;
+   /* The first 10 seconds include translation of new code */
+   if (gat_frames > 600)
+      gat_measure_run += d;
+   if ((gat_frames % 60) == 0)
+   {
+      u64 now = svcGetSystemTick();
+      fprintf(gat_log, "frame %u run_ticks_per_frame %llu core_ticks_per_frame %llu window_ticks %llu\n",
+            gat_frames, (unsigned long long)(gat_win_run / 60),
+            (unsigned long long)((gat_win_run - gat_win_cb) / 60),
+            (unsigned long long)(now - gat_win_start));
+      fflush(gat_log);
+      gat_win_run   = 0;
+      gat_win_cb    = 0;
+      gat_win_start = now;
+   }
+   if (gat_frames == GAT_LAST_FRAME)
+   {
+      fprintf(gat_log, "DONE frames %u avg_core_ticks_per_frame_after_600 %llu avg_core_all %llu avg_run_ticks_per_frame_after_600 %llu\n",
+            gat_frames,
+            (unsigned long long)((gat_measure_run - gat_measure_cb) / (GAT_LAST_FRAME - 600)),
+            (unsigned long long)((gat_total_run - gat_total_cb) / gat_frames),
+            (unsigned long long)(gat_measure_run / (GAT_LAST_FRAME - 600)));
+      fclose(gat_log);
+      gat_log  = NULL;
+      gat_done = true;
+   }
+}
+
+static void gat_dump_frame(const void *frame, unsigned width,
+      unsigned height, unsigned pitch)
+{
+   char name[128];
+   FILE *f;
+   unsigned y;
+   if (gat_done || !frame || frame == RETRO_HW_FRAME_BUFFER_VALID)
+      return;
+   if ((gat_frames % 300) != 0 && gat_frames != GAT_LAST_FRAME - 1)
+      return;
+   snprintf(name, sizeof(name), GAT_DIR "/f%u_%ux%u.raw",
+         gat_frames, width, height);
+   if (!(f = fopen(name, "wb")))
+      return;
+   for (y = 0; y < height; y++)
+      fwrite((const u8*)frame + y * pitch, 2, width, f);
+   fclose(f);
+}
+#endif
+
+
 static bool ctr_frame(void* data, const void* frame,
       unsigned dims,
       uint64_t frame_count,
@@ -2516,6 +2645,9 @@ static bool ctr_frame(void* data, const void* frame,
 {
    unsigned width = VIDEO_SCALE_W(dims);
    unsigned height = VIDEO_SCALE_H(dims);
+#ifdef GPSP_AZAHAR_TEST
+   gat_dump_frame(frame, width, height, pitch);
+#endif
 #ifdef CONSOLE_LOG
    static uint64_t current_tick, last_tick;
    uint32_t diff;
