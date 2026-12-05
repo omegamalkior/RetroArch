@@ -7714,10 +7714,9 @@ int main(int argc, char *argv[])
          if (fgets(gat_path, sizeof(gat_path), f))
          {
             size_t len = strlen(gat_path);
-            while (len && (gat_path[len - 1] == '
-'
-                     || gat_path[len - 1] == ''))
-               gat_path[--len] = ' ';
+            while (len && (gat_path[len - 1] == '\n'
+                     || gat_path[len - 1] == '\r'))
+               gat_path[--len] = '\0';
             gat_argv[0] = (char*)"sdmc:/retroarch/retroarch.3dsx";
             gat_argv[1] = gat_path;
             gat_argv[2] = NULL;
