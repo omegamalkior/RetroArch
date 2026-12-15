@@ -268,7 +268,15 @@ static ssize_t ctr_csnd_audio_write(void *data, const void *buf, size_t len)
          }
          frames += pad;
       }
-      if (start + frames > CTR_CSND_AUDIO_COUNT)
+      /* For long wrapped spans, avoid two extra service calls.
+       * Bound the extra cache traffic to at most the modified span. */
+      if (frames >= CTR_CSND_AUDIO_COUNT / 2 &&
+            start + frames > CTR_CSND_AUDIO_COUNT)
+      {
+         GSPGPU_FlushDataCache(ctr->l, CTR_CSND_AUDIO_SIZE);
+         GSPGPU_FlushDataCache(ctr->r, CTR_CSND_AUDIO_SIZE);
+      }
+      else if (start + frames > CTR_CSND_AUDIO_COUNT)
       {
          uint32_t first = CTR_CSND_AUDIO_COUNT - start;
          GSPGPU_FlushDataCache(ctr->l + start, first * sizeof(int16_t));
