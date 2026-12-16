@@ -34,7 +34,7 @@ typedef struct
    uint32_t pos;
 
    uint32_t playpos;
-   bool silent_tail;
+   uint32_t silent_tail;
    bool nonblock;
    bool playing;
 } ctr_csnd_audio_t;
@@ -184,15 +184,17 @@ static ssize_t ctr_csnd_audio_write(void *data, const void *buf, size_t len)
    len &= ~(size_t)3;
 
    ctr_csnd_audio_update_playpos(ctr);
-   /* A nearly empty queue cannot gain lead by sleeping. The previous
-    * write reserved silence here. Keep the play cursor margin without
-    * exposing audio from the preceding lap. */
-   if (!ctr->nonblock && len && ctr->silent_tail &&
-         ((ctr->pos - ctr->playpos) & CTR_CSND_AUDIO_COUNT_MASK)
-            < (CTR_CSND_AUDIO_COUNT >> 4))
-      ctr->pos = (ctr->playpos + (CTR_CSND_AUDIO_COUNT >> 4))
+   /* The reader can overtake the writer during a long frame. Only
+    * advance through silence flushed by the last successful write.
+    * A forward distance beyond that span would skip queued PCM. */
+   if (!ctr->nonblock && len && ctr->silent_tail)
+   {
+      uint32_t target = (ctr->playpos + (CTR_CSND_AUDIO_COUNT >> 4))
             & CTR_CSND_AUDIO_COUNT_MASK;
-   ctr->silent_tail = false;
+      if (((target - ctr->pos) & CTR_CSND_AUDIO_COUNT_MASK) <= ctr->silent_tail)
+         ctr->pos = target;
+   }
+   ctr->silent_tail = 0;
 
 
    if (  (((ctr->playpos  - ctr->pos)     & CTR_CSND_AUDIO_COUNT_MASK) < (CTR_CSND_AUDIO_COUNT >> 2))
@@ -258,26 +260,32 @@ static ssize_t ctr_csnd_audio_write(void *data, const void *buf, size_t len)
       uint32_t space = (ctr->playpos - start) & CTR_CSND_AUDIO_COUNT_MASK;
       if (!ctr->nonblock && frames && space >= frames + 2 * margin)
       {
-         for (i = 0; i < margin; i++)
+         uint32_t tail = space - frames - margin;
+         uint32_t first = CTR_CSND_AUDIO_COUNT - ctr->pos;
+         if (first > tail)
+            first = tail;
+         memset(ctr->l + ctr->pos, 0, first * sizeof(int16_t));
+         memset(ctr->r + ctr->pos, 0, first * sizeof(int16_t));
+         if (tail > first)
          {
-            uint32_t at = (ctr->pos + i) & CTR_CSND_AUDIO_COUNT_MASK;
-            ctr->l[at] = ctr->r[at] = 0;
+            memset(ctr->l, 0, (tail - first) * sizeof(int16_t));
+            memset(ctr->r, 0, (tail - first) * sizeof(int16_t));
          }
-         frames += margin;
-         ctr->silent_tail = true;
+         frames += tail;
+         ctr->silent_tail = tail;
       }
       if (start + frames > CTR_CSND_AUDIO_COUNT)
       {
          uint32_t first = CTR_CSND_AUDIO_COUNT - start;
-         if (GSPGPU_FlushDataCache(ctr->l + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = false;
-         if (GSPGPU_FlushDataCache(ctr->r + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = false;
-         if (GSPGPU_FlushDataCache(ctr->l, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = false;
-         if (GSPGPU_FlushDataCache(ctr->r, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->l + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
+         if (GSPGPU_FlushDataCache(ctr->r + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
+         if (GSPGPU_FlushDataCache(ctr->l, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
+         if (GSPGPU_FlushDataCache(ctr->r, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
       }
       else
       {
-         if (GSPGPU_FlushDataCache(ctr->l + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = false;
-         if (GSPGPU_FlushDataCache(ctr->r + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->l + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
+         if (GSPGPU_FlushDataCache(ctr->r + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = 0;
       }
    }
 
