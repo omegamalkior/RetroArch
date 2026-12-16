@@ -34,6 +34,7 @@ typedef struct
    uint32_t pos;
 
    uint32_t playpos;
+   bool silent_tail;
    bool nonblock;
    bool playing;
 } ctr_csnd_audio_t;
@@ -183,6 +184,16 @@ static ssize_t ctr_csnd_audio_write(void *data, const void *buf, size_t len)
    len &= ~(size_t)3;
 
    ctr_csnd_audio_update_playpos(ctr);
+   /* A nearly empty queue cannot gain lead by sleeping. The previous
+    * write reserved silence here. Keep the play cursor margin without
+    * exposing audio from the preceding lap. */
+   if (!ctr->nonblock && len && ctr->silent_tail &&
+         ((ctr->pos - ctr->playpos) & CTR_CSND_AUDIO_COUNT_MASK)
+            < (CTR_CSND_AUDIO_COUNT >> 4))
+      ctr->pos = (ctr->playpos + (CTR_CSND_AUDIO_COUNT >> 4))
+            & CTR_CSND_AUDIO_COUNT_MASK;
+   ctr->silent_tail = false;
+
 
    if (  (((ctr->playpos  - ctr->pos)     & CTR_CSND_AUDIO_COUNT_MASK) < (CTR_CSND_AUDIO_COUNT >> 2))
       || (((ctr->pos      - ctr->playpos) & CTR_CSND_AUDIO_COUNT_MASK) < (CTR_CSND_AUDIO_COUNT >> 4))
@@ -241,18 +252,32 @@ static ssize_t ctr_csnd_audio_write(void *data, const void *buf, size_t len)
       uint32_t start  = (ctr->pos - (uint32_t)(len >> 2))
             & CTR_CSND_AUDIO_COUNT_MASK;
       uint32_t frames = (uint32_t)(len >> 2);
+      /* Leave a second margin before the reader. Include silence in
+       * the same cache flush, without counting it as submitted PCM. */
+      const uint32_t margin = CTR_CSND_AUDIO_COUNT >> 4;
+      uint32_t space = (ctr->playpos - start) & CTR_CSND_AUDIO_COUNT_MASK;
+      if (!ctr->nonblock && frames && space >= frames + 2 * margin)
+      {
+         for (i = 0; i < margin; i++)
+         {
+            uint32_t at = (ctr->pos + i) & CTR_CSND_AUDIO_COUNT_MASK;
+            ctr->l[at] = ctr->r[at] = 0;
+         }
+         frames += margin;
+         ctr->silent_tail = true;
+      }
       if (start + frames > CTR_CSND_AUDIO_COUNT)
       {
          uint32_t first = CTR_CSND_AUDIO_COUNT - start;
-         GSPGPU_FlushDataCache(ctr->l + start, first * sizeof(int16_t));
-         GSPGPU_FlushDataCache(ctr->r + start, first * sizeof(int16_t));
-         GSPGPU_FlushDataCache(ctr->l, (frames - first) * sizeof(int16_t));
-         GSPGPU_FlushDataCache(ctr->r, (frames - first) * sizeof(int16_t));
+         if (GSPGPU_FlushDataCache(ctr->l + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->r + start, first * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->l, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->r, (frames - first) * sizeof(int16_t)) != 0) ctr->silent_tail = false;
       }
       else
       {
-         GSPGPU_FlushDataCache(ctr->l + start, frames * sizeof(int16_t));
-         GSPGPU_FlushDataCache(ctr->r + start, frames * sizeof(int16_t));
+         if (GSPGPU_FlushDataCache(ctr->l + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = false;
+         if (GSPGPU_FlushDataCache(ctr->r + start, frames * sizeof(int16_t)) != 0) ctr->silent_tail = false;
       }
    }
 
